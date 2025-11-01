@@ -42,4 +42,12 @@ bin
 obj
 
 # local sqlite db that is auto generated
-LocalDatabase.db
+LocalDatabase.*
+
+# Environment variables (contains secrets - development only)
+.env
+
+# Test databases
+TestDatabase.db
+*Test*.db
+dotnet-runtime-8.0-osx-arm64.pkg
