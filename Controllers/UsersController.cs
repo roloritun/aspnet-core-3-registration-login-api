@@ -23,15 +23,18 @@ namespace WebApi.Controllers
         private IUserService _userService;
         private IMapper _mapper;
         private readonly AppSettings _appSettings;
+        private readonly IUserAuthorizationService _authService;
 
         public UsersController(
             IUserService userService,
             IMapper mapper,
-            IOptions<AppSettings> appSettings)
+            IOptions<AppSettings> appSettings,
+            IUserAuthorizationService authService)
         {
             _userService = userService;
             _mapper = mapper;
             _appSettings = appSettings.Value;
+            _authService = authService;
         }
 
         [AllowAnonymous]
@@ -49,7 +52,8 @@ namespace WebApi.Controllers
             {
                 Subject = new ClaimsIdentity(new Claim[]
                 {
-                    new Claim(ClaimTypes.Name, user.Id.ToString())
+                    new Claim(ClaimTypes.Name, user.Id.ToString()),
+                    new Claim("jti", Guid.NewGuid().ToString()) // Unique token ID
                 }),
                 Expires = DateTime.UtcNow.AddDays(7),
                 SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
@@ -64,6 +68,7 @@ namespace WebApi.Controllers
                 Username = user.Username,
                 FirstName = user.FirstName,
                 LastName = user.LastName,
+                Role = user.Role, // Include role in response for UI purposes
                 Token = tokenString
             });
         }
@@ -88,6 +93,7 @@ namespace WebApi.Controllers
             }
         }
 
+        [AllowAnonymous]
         [HttpGet]
         public IActionResult GetAll()
         {
@@ -96,17 +102,40 @@ namespace WebApi.Controllers
             return Ok(model);
         }
 
+        // Secure: Backend authorization check
         [HttpGet("{id}")]
         public IActionResult GetById(int id)
         {
+            var currentUserId = int.Parse(User.Identity.Name);
+            
+            // Backend authorization check - users can only view their own profile, admins can view any
+            if (!_authService.CanAccessUser(currentUserId, id))
+            {
+                return Forbid("Access denied. You can only view your own profile.");
+            }
+            
             var user = _userService.GetById(id);
+            if (user == null)
+            {
+                return NotFound("User not found");
+            }
+            
             var model = _mapper.Map<UserModel>(user);
             return Ok(model);
         }
 
+        // Secure: Backend authorization check
         [HttpPut("{id}")]
         public IActionResult Update(int id, [FromBody]UpdateModel model)
         {
+            var currentUserId = int.Parse(User.Identity.Name);
+            
+            // Backend authorization check - users can only update their own profile, admins can update any
+            if (!_authService.CanAccessUser(currentUserId, id))
+            {
+                return Forbid("Access denied. You can only update your own profile.");
+            }
+
             // map model to entity and set id
             var user = _mapper.Map<User>(model);
             user.Id = id;
@@ -115,7 +144,7 @@ namespace WebApi.Controllers
             {
                 // update user 
                 _userService.Update(user, model.Password);
-                return Ok();
+                return Ok(new { message = "User updated successfully" });
             }
             catch (AppException ex)
             {
@@ -124,11 +153,43 @@ namespace WebApi.Controllers
             }
         }
 
+        // Secure: Admin only - checked on backend
         [HttpDelete("{id}")]
         public IActionResult Delete(int id)
         {
-            _userService.Delete(id);
-            return Ok();
+            var currentUserId = int.Parse(User.Identity.Name);
+            
+            // Backend authorization check - only admins can delete users
+            if (!_authService.IsAdmin(currentUserId))
+            {
+                return Forbid("Admin access required to delete users.");
+            }
+
+            try
+            {
+                _userService.Delete(id);
+                return Ok(new { message = "User deleted successfully" });
+            }
+            catch (AppException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        // Admin-only endpoint example
+        [HttpGet("admin/users")]
+        public IActionResult GetAllAdmin()
+        {
+            var currentUserId = int.Parse(User.Identity.Name);
+            
+            if (!_authService.IsAdmin(currentUserId))
+            {
+                return Forbid("Admin access required");
+            }
+
+            var users = _userService.GetAll();
+            var model = _mapper.Map<IList<UserModel>>(users);
+            return Ok(model);
         }
     }
 }
